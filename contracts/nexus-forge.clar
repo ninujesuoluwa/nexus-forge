@@ -203,3 +203,109 @@
     ;; Validate listing parameters
     (asserts! (> price u0) ERR-INVALID-PRICE)
     (asserts! (is-eq tx-sender (get owner token)) ERR-NOT-TOKEN-OWNER)
+    (asserts! (not (get is-staked token)) ERR-ALREADY-STAKED)
+
+    ;; Activate marketplace listing
+    (map-set token-listings { token-id: token-id } {
+      price: price,
+      seller: tx-sender,
+      active: true,
+    })
+    (ok true)
+  )
+)
+
+;; Execute marketplace purchase with automated fee distribution
+(define-public (purchase-nft (token-id uint))
+  (let (
+      (listing (unwrap! (get-listing token-id) ERR-LISTING-NOT-FOUND))
+      (price (get price listing))
+      (seller (get seller listing))
+      (fee (/ (* price (var-get protocol-fee)) u1000))
+    )
+    ;; Validate active listing
+    (asserts! (get active listing) ERR-LISTING-NOT-FOUND)
+
+    ;; Execute atomic payment settlement
+    (try! (stx-transfer? price tx-sender seller))
+    (try! (stx-transfer? fee tx-sender (as-contract tx-sender)))
+
+    ;; Complete ownership transfer
+    (try! (transfer-nft token-id tx-sender))
+
+    ;; Deactivate completed listing
+    (map-set token-listings { token-id: token-id } {
+      price: u0,
+      seller: seller,
+      active: false,
+    })
+    (ok true)
+  )
+)
+
+;; FRACTIONAL OWNERSHIP INFRASTRUCTURE
+
+;; Transfer fractional ownership shares between accounts
+(define-public (transfer-shares
+    (token-id uint)
+    (recipient principal)
+    (share-amount uint)
+  )
+  (let (
+      (sender-shares (unwrap! (get-fractional-shares token-id tx-sender)
+        ERR-INSUFFICIENT-BALANCE
+      ))
+      (current-recipient-shares (default-to { shares: u0 } (get-fractional-shares token-id recipient)))
+      (recipient-new-shares (unwrap! (safe-add (get shares current-recipient-shares) share-amount)
+        ERR-OVERFLOW
+      ))
+    )
+    ;; Validate transfer parameters
+    (asserts! (validate-recipient recipient) ERR-INVALID-RECIPIENT)
+    (asserts! (>= (get shares sender-shares) share-amount)
+      ERR-INSUFFICIENT-BALANCE
+    )
+
+    ;; Execute atomic share transfer
+    (map-set fractional-ownership {
+      token-id: token-id,
+      owner: tx-sender,
+    } { shares: (- (get shares sender-shares) share-amount) }
+    )
+
+    (map-set fractional-ownership {
+      token-id: token-id,
+      owner: recipient,
+    } { shares: recipient-new-shares }
+    )
+    (ok true)
+  )
+)
+
+;; AUTONOMOUS YIELD GENERATION SYSTEM
+
+;; Activate NFT for yield generation
+(define-public (stake-nft (token-id uint))
+  (let ((token (unwrap! (get-token-info token-id) ERR-INVALID-TOKEN)))
+    ;; Validate staking eligibility
+    (asserts! (is-eq tx-sender (get owner token)) ERR-NOT-TOKEN-OWNER)
+    (asserts! (not (get is-staked token)) ERR-ALREADY-STAKED)
+
+    ;; Initialize staking state
+    (map-set tokens { token-id: token-id }
+      (merge token {
+        is-staked: true,
+        stake-timestamp: stacks-block-height,
+      })
+    )
+
+    ;; Initialize yield tracking
+    (map-set staking-rewards { token-id: token-id } {
+      accumulated-yield: u0,
+      last-claim: stacks-block-height,
+    })
+
+    (var-set total-staked (+ (var-get total-staked) u1))
+    (ok true)
+  )
+)
